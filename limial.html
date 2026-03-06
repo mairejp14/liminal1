@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Backrooms - Full Version</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #a3a093; }
+        #ui { 
+            position: absolute; top: 20px; left: 20px; 
+            color: #ffffff; font-family: monospace; 
+            background: rgba(0,0,0,0.5); padding: 10px;
+            pointer-events: none; border: 1px solid #333;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">WASD - Рух | Q - Ліхтарик | Space - Стрибок | Shift - Присісти</div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xa3a093); 
+        scene.fog = new THREE.FogExp2(0xa3a093, 0.08); 
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const pitchObject = new THREE.Object3D();
+        pitchObject.add(camera);
+        const yawObject = new THREE.Object3D();
+        yawObject.add(pitchObject);
+        scene.add(yawObject);
+
+        // --- ЛІХТАРИК ---
+        const flashlight = new THREE.SpotLight(0xffffff, 60, 25, Math.PI / 6, 0.5, 1);
+        flashlight.visible = false;
+        scene.add(flashlight);
+        flashlight.target = new THREE.Object3D();
+        scene.add(flashlight.target);
+
+        // --- ТЕКСТУРИ ---
+        const floorCanvas = document.createElement('canvas');
+        floorCanvas.width = 128; floorCanvas.height = 128;
+        const fCtx = floorCanvas.getContext('2d');
+        fCtx.fillStyle = '#525252'; fCtx.fillRect(0, 0, 128, 128);
+        for (let i = 0; i < 3000; i++) {
+            fCtx.fillStyle = Math.random() > 0.5 ? '#4a4a4a' : '#5a5a5a';
+            fCtx.fillRect(Math.random() * 128, Math.random() * 128, 1, 1);
+        }
+        const carpetTex = new THREE.CanvasTexture(floorCanvas);
+        carpetTex.wrapS = carpetTex.wrapT = THREE.RepeatWrapping;
+        carpetTex.repeat.set(500, 500);
+
+        const ceilCanvas = document.createElement('canvas');
+        ceilCanvas.width = 256; ceilCanvas.height = 256;
+        const cCtx = ceilCanvas.getContext('2d');
+        cCtx.fillStyle = '#acacac'; cCtx.fillRect(0, 0, 256, 256);
+        cCtx.strokeStyle = '#888888'; cCtx.lineWidth = 4;
+        cCtx.strokeRect(0, 0, 256, 256);
+        const ceilingTex = new THREE.CanvasTexture(ceilCanvas);
+        ceilingTex.wrapS = ceilingTex.wrapT = THREE.RepeatWrapping;
+        ceilingTex.repeat.set(500, 500);
+
+        // --- МАТЕРІАЛИ ---
+        const wallMat = new THREE.MeshPhongMaterial({ color: 0xa3a093 });
+        const matMetal = new THREE.MeshPhongMaterial({ color: 0x888888, shininess: 80 });
+        const matTomatoLabel = new THREE.MeshPhongMaterial({ color: 0xff3300 });
+        const matCornLabel = new THREE.MeshPhongMaterial({ color: 0xffcc00 });
+        const matPlastic = new THREE.MeshPhongMaterial({ color: 0x00aaff, transparent: true, opacity: 0.4 });
+        const matCap = new THREE.MeshPhongMaterial({ color: 0x0055ff });
+
+        const wallSize = 4;
+        const renderDistance = 8;
+        const objectsWithCollision = [];
+        const generatedChunks = new Map();
+
+        let velocityY = 0;
+        let isGrounded = true;
+        const gravity = 0.012;
+        const jumpPower = 0.22;
+        let playerHeight = 1.6;
+
+        function createLoot(x, z) {
+            if (Math.random() > 0.15) return;
+            const group = new THREE.Group();
+            const rand = Math.random();
+
+            if (rand < 0.08) { // Консерва
+                const body = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.2, 16), Math.random() > 0.5 ? matTomatoLabel : matCornLabel);
+                const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.122, 0.122, 0.02, 16), matMetal);
+                const bot = cap.clone();
+                cap.position.y = 0.1; bot.position.y = -0.1;
+                group.add(body, cap, bot);
+            } else { // Пляшка
+                const base = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.2, 12), matPlastic);
+                const cone = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.08, 12), matPlastic);
+                const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.04, 12), matPlastic);
+                const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.02, 12), matCap);
+                cone.position.y = 0.14; neck.position.y = 0.18; cap.position.y = 0.2;
+                group.add(base, cone, neck, cap);
+            }
+            group.position.set(x * wallSize + (Math.random()-0.5)*3, 0.12, z * wallSize + (Math.random()-0.5)*3);
+            scene.add(group);
+        }
+
+        function createLamp(x, z, isOn = true) {
+            const metal = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.2, 0.6), matMetal);
+            metal.position.set(x * wallSize, wallSize - 0.1, z * wallSize);
+            scene.add(metal);
+            objectsWithCollision.push(new THREE.Box3().setFromObject(metal));
+
+            const tube = new THREE.Mesh(new THREE.BoxGeometry(2, 0.1, 0.4), isOn ? new THREE.MeshBasicMaterial({color: 0xffffff}) : new THREE.MeshPhongMaterial({color: 0x333333}));
+            tube.position.set(x * wallSize, wallSize - 0.2, z * wallSize);
+            scene.add(tube);
+
+            if (isOn) {
+                const light = new THREE.PointLight(0xffffee, 15, 12);
+                light.position.set(x * wallSize, wallSize - 0.5, z * wallSize);
+                scene.add(light);
+            }
+        }
+
+        function generateAt(x, z) {
+            const key = `${x},${z}`;
+            if (generatedChunks.has(key)) return;
+            const isStart = Math.abs(x) < 2 && Math.abs(z) < 2;
+
+            if (!isStart && Math.random() < 0.3) {
+                const wall = new THREE.Mesh(new THREE.BoxGeometry(wallSize, wallSize, wallSize), wallMat);
+                wall.position.set(x * wallSize, wallSize / 2, z * wallSize);
+                scene.add(wall);
+                objectsWithCollision.push(new THREE.Box3().setFromObject(wall));
+            } else if (!isStart) {
+                if (Math.random() < 0.15) createLamp(x, z, Math.random() > 0.2);
+                createLoot(x, z);
+            }
+            generatedChunks.set(key, true);
+        }
+
+        // ПІДЛОГА ТА СТЕЛЯ
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.MeshPhongMaterial({map: carpetTex}));
+        floor.rotation.x = -Math.PI / 2; scene.add(floor);
+        const ceil = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.MeshPhongMaterial({map: ceilingTex}));
+        ceil.position.y = wallSize; ceil.rotation.x = Math.PI / 2; scene.add(ceil);
+        objectsWithCollision.push(new THREE.Box3(new THREE.Vector3(-1000, wallSize, -1000), new THREE.Vector3(1000, wallSize + 1, 1000)));
+
+        // КЕРУВАННЯ
+        const keys = {};
+        window.onkeydown = (e) => { 
+            keys[e.code] = true; 
+            if(e.code === 'KeyQ') flashlight.visible = !flashlight.visible;
+        };
+        window.onkeyup = (e) => keys[e.code] = false;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (document.pointerLockElement) {
+                const pX = Math.round(yawObject.position.x / wallSize);
+                const pZ = Math.round(yawObject.position.z / wallSize);
+                for (let x = pX - renderDistance; x <= pX + renderDistance; x++) {
+                    for (let z = pZ - renderDistance; z <= pZ + renderDistance; z++) generateAt(x, z);
+                }
+
+                // Ліхтарик із затримкою
+                const camPos = camera.getWorldPosition(new THREE.Vector3());
+                const camDir = camera.getWorldDirection(new THREE.Vector3());
+                flashlight.position.lerp(camPos, 0.15);
+                flashlight.target.position.lerp(camPos.clone().add(camDir), 0.1);
+
+                // Присідання
+                playerHeight = keys['ShiftLeft'] ? 0.8 : 1.6;
+                pitchObject.position.y += (playerHeight - pitchObject.position.y) * 0.2;
+
+                // Стрибок та Гравітація
+                if (keys['Space'] && isGrounded) { velocityY = jumpPower; isGrounded = false; }
+                velocityY -= gravity;
+                let oldPos = yawObject.position.clone();
+                yawObject.position.y += velocityY;
+                if (yawObject.position.y <= 0) { yawObject.position.y = 0; velocityY = 0; isGrounded = true; }
+
+                // Рух та Колізія
+                const speed = keys['ShiftLeft'] ? 0.05 : 0.12;
+                const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
+                const side = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), dir).normalize();
+                
+                let movePos = yawObject.position.clone();
+                if (keys['KeyW']) yawObject.position.addScaledVector(dir, speed);
+                if (keys['KeyS']) yawObject.position.addScaledVector(dir, -speed);
+                if (keys['KeyA']) yawObject.position.addScaledVector(side, speed);
+                if (keys['KeyD']) yawObject.position.addScaledVector(side, -speed);
+
+                const pBox = new THREE.Box3().setFromCenterAndSize(yawObject.position.clone().add(new THREE.Vector3(0, playerHeight/2, 0)), new THREE.Vector3(0.6, playerHeight*0.9, 0.6));
+                for (let wall of objectsWithCollision) if (pBox.intersectsBox(wall)) yawObject.position.copy(movePos);
+            }
+            renderer.render(scene, camera);
+        }
+
+        window.onclick = () => document.body.requestPointerLock();
+        window.onmousemove = (e) => { 
+            if(document.pointerLockElement) {
+                yawObject.rotation.y -= e.movementX * 0.002;
+                pitchObject.rotation.x -= e.movementY * 0.002;
+                pitchObject.rotation.x = Math.max(-1.5, Math.min(1.5, pitchObject.rotation.x));
+            }
+        };
+        animate();
+    </script>
+</body>
+</html>
